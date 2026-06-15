@@ -27,6 +27,11 @@ import { validateRestorableJob } from "../lib/manifest-verifier";
 import { renderManifestJson } from "../lib/manifest-export";
 import { renderIndexHtml } from "../lib/renderer";
 import { CheckJobRestorabilityParams } from "@workspace/api-zod";
+import {
+  restoreJobFromR2,
+  readRestorationReport,
+  restorationReportExists,
+} from "../lib/job-restorer";
 
 const router: IRouter = Router();
 
@@ -718,6 +723,87 @@ router.post("/scrape/jobs/:jobId/restore", async (req, res): Promise<void> => {
     },
     ...(Object.keys(errors).length > 0 ? { errors } : {}),
   });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 1.5.2 — Full R2 Restoration Proof
+// ---------------------------------------------------------------------------
+
+/**
+ * POST /api/scrape/restore/:jobId/full
+ *
+ * Runs a full disaster recovery simulation for the given job using ONLY
+ * Cloudflare R2 artifacts as source of truth. No local cache, no database,
+ * no original website access.
+ *
+ * Returns RestorationReport with classification PASS | PARTIAL_PASS | FAIL.
+ * Also writes restoration-report.json to os.tmpdir()/restore-{jobId}/.
+ *
+ * This is a long-running operation — expect 30s–5min depending on job size.
+ */
+router.post("/scrape/restore/:jobId/full", async (req, res): Promise<void> => {
+  const jobId =
+    typeof req.params.jobId === "string"
+      ? req.params.jobId
+      : String(req.params.jobId);
+
+  if (!jobId || !/^[0-9a-f-]{8,}$/.test(jobId)) {
+    res.status(400).json({ error: "Invalid jobId format" });
+    return;
+  }
+
+  const provider = getDefaultCloudProvider();
+  if (!provider.isConfigured()) {
+    res.status(503).json({
+      error:
+        "Cloud provider not configured — R2 credentials required for restoration proof. " +
+        "Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_BASE_URL.",
+    });
+    return;
+  }
+
+  req.log.info(
+    { jobId, provider: provider.providerName },
+    "RESTORE: starting full R2 restoration proof via API"
+  );
+
+  try {
+    const report = await restoreJobFromR2(provider, jobId);
+    res.json(report);
+  } catch (err) {
+    req.log.error({ err, jobId }, "RESTORE: full restoration threw unexpected error");
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Restoration failed",
+    });
+  }
+});
+
+/**
+ * GET /api/scrape/restore/:jobId/report
+ *
+ * Returns the cached RestorationReport from a previous run.
+ * Responds 404 if no report has been generated for this job yet.
+ */
+router.get("/scrape/restore/:jobId/report", async (req, res): Promise<void> => {
+  const jobId =
+    typeof req.params.jobId === "string"
+      ? req.params.jobId
+      : String(req.params.jobId);
+
+  if (!restorationReportExists(jobId)) {
+    res.status(404).json({
+      error: "No restoration report found for this job. Run POST /api/scrape/restore/:jobId/full first.",
+    });
+    return;
+  }
+
+  const report = readRestorationReport(jobId);
+  if (!report) {
+    res.status(500).json({ error: "Report exists but could not be read" });
+    return;
+  }
+
+  res.json(report);
 });
 
 export default router;
