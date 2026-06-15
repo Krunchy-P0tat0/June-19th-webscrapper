@@ -34,3 +34,13 @@ externalPort = 80
 [[ports]]
 localPort = 24301
 externalPort = 3000
+
+[userenv]
+
+[userenv.shared]
+R2_ACCOUNT_ID = "69ba6c6060b1f150465b2f7f71fb9b25"
+R2_ENDPOINT = "https://69ba6c6060b1f150465b2f7f71fb9b25.r2.cloudflarestorage.com"
+R2_EU_ENDPOINT = "https://69ba6c6060b1f150465b2f7f71fb9b25.eu.r2.cloudflarestorage.com"
+R2_PUBLIC_BASE_URL = "https://pub-8710859f71744960aa5d89e60cf0eb31.r2.dev"
+R2_BUCKET_NAME = "assets-stencil"
+CLOUD_PROVIDER = "r2"
