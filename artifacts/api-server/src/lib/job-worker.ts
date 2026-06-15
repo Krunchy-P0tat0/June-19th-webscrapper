@@ -27,6 +27,7 @@ import {
   runManifestVerification,
   validateRestorableJob,
   ManifestVerificationError,
+  RestorabilityEnforcementError,
 } from "./manifest-verifier";
 
 // ---------------------------------------------------------------------------
@@ -469,26 +470,30 @@ async function processJobRecord(record: ScrapeJobRecord): Promise<void> {
         );
       }
 
-      // ── Restorability audit (non-fatal) ────────────────────────────────
-      // Checks that all 3 required R2 artifacts are present after ZIP upload.
-      // Result is logged and stored in audit-summary.json but never blocks
-      // completion — manifest_verification (Stage 10) is the hard gate.
+      // ── Stage 11: Restorability gate (FATAL) ───────────────────────────
+      // Verifies all 3 required R2 artifacts exist with valid content:
+      //   jobs/{jobId}/_manifest.json — downloaded + parsed + nodeCount > 0
+      //   jobs/{jobId}/_manifest.zip  — exists in R2
+      //   jobs/{jobId}/index.html     — downloaded + size > 0
+      //
+      // If any artifact is missing or invalid the job MUST NOT become DONE.
+      // RestorabilityEnforcementError propagates to the outer catch which
+      // calls markJobFailed — the job status becomes "error".
       if (cloudProvider.isConfigured()) {
         const restoreResult = await validateRestorableJob(
           cloudProvider,
           record.jobId
-        ).catch((err) => {
-          logger.warn(
-            { err, jobId: record.jobId },
-            "WORKER: restorability check failed (non-fatal)"
+        );
+        const _alR = getAuditLogger(record.jobId);
+        if (_alR) {
+          _alR.setRestorabilityResult(restoreResult);
+        }
+        if (!restoreResult.restorable) {
+          throw new RestorabilityEnforcementError(
+            record.jobId,
+            restoreResult.missingArtifacts,
+            restoreResult.verificationGrade
           );
-          return null;
-        });
-        if (restoreResult) {
-          const _alR = getAuditLogger(record.jobId);
-          if (_alR) {
-            _alR.setRestorabilityResult(restoreResult);
-          }
         }
       }
 

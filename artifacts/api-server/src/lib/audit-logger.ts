@@ -117,6 +117,7 @@ export class AuditLogger {
     manifestJsonPresent: boolean;
     manifestZipPresent: boolean;
     rootIndexPresent: boolean;
+    verificationGrade: "PASS" | "PARTIAL_PASS" | "FAIL";
   } | null = null;
 
   private readonly reportDir: string;
@@ -381,6 +382,7 @@ export class AuditLogger {
     restorable: boolean;
     missingArtifacts: string[];
     nodeCount: number;
+    verificationGrade: "PASS" | "PARTIAL_PASS" | "FAIL";
     artifacts: {
       manifestJson: boolean;
       manifestZip: boolean;
@@ -394,6 +396,7 @@ export class AuditLogger {
       manifestJsonPresent: result.artifacts.manifestJson,
       manifestZipPresent: result.artifacts.manifestZip,
       rootIndexPresent: result.artifacts.rootIndex,
+      verificationGrade: result.verificationGrade,
     };
     this.emitEvent({
       stage: "persistence_commit",
@@ -737,6 +740,7 @@ export class AuditLogger {
           rootIndexPresent:    this.restorabilityData?.rootIndexPresent ?? false,
           restorable:          this.restorabilityData?.restorable ?? false,
           missingArtifacts:    this.restorabilityData?.missingArtifacts ?? [],
+          verificationGrade:   this.restorabilityData?.verificationGrade ?? "FAIL",
         }
       : null;
 

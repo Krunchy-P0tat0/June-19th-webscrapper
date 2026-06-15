@@ -2,19 +2,36 @@
  * manifest-verifier.ts — Manifest R2 verification and job restorability checks.
  *
  * Provides:
- *   ManifestVerificationError   — typed error thrown when verification fails
- *   runManifestVerification     — Stage 10: verify _manifest.json in R2 is valid
- *   validateRestorableJob       — utility: check all 3 required artifacts exist
+ *   ManifestVerificationError    — thrown when Stage 10 verification fails
+ *   RestorabilityEnforcementError — thrown when the completion gate is blocked
+ *   VerificationGrade            — PASS | PARTIAL_PASS | FAIL
+ *   runManifestVerification      — Stage 10: verify _manifest.json in R2 is valid
+ *   validateRestorableJob        — completion gate: all 3 artifacts must exist + pass
  *
  * Design contract:
  *   runManifestVerification THROWS ManifestVerificationError when any check fails.
- *   The caller (job-worker Stage 10) must catch it and mark the job FAILED.
- *   validateRestorableJob NEVER throws — it returns a result struct.
+ *   validateRestorableJob NEVER throws — it returns a RestorabilityResult.
+ *   The CALLER (job-worker) must throw RestorabilityEnforcementError when restorable=false.
  */
 
 import { logger } from "./logger";
 import type { CloudProvider } from "../cloud/provider";
 import type { PortableManifest } from "./manifest-export";
+
+// ---------------------------------------------------------------------------
+// VerificationGrade
+// ---------------------------------------------------------------------------
+
+export type VerificationGrade = "PASS" | "PARTIAL_PASS" | "FAIL";
+
+function computeGrade(
+  missingCount: number,
+  restorable: boolean,
+): VerificationGrade {
+  if (restorable && missingCount === 0) return "PASS";
+  if (missingCount >= 3) return "FAIL";
+  return "PARTIAL_PASS";
+}
 
 // ---------------------------------------------------------------------------
 // ManifestVerificationError — thrown by runManifestVerification on failure
@@ -31,6 +48,26 @@ export class ManifestVerificationError extends Error {
         (detail ? ` — ${detail}` : ""),
     );
     this.name = "ManifestVerificationError";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// RestorabilityEnforcementError — thrown by the job-worker completion gate
+// ---------------------------------------------------------------------------
+
+export class RestorabilityEnforcementError extends Error {
+  constructor(
+    public readonly jobId: string,
+    public readonly missingArtifacts: string[],
+    public readonly verificationGrade: VerificationGrade,
+  ) {
+    const missing =
+      missingArtifacts.length > 0 ? missingArtifacts.join(", ") : "nodeCount=0";
+    super(
+      `RestorabilityEnforcementError [${jobId}]: job cannot be completed because ` +
+        `restoration requirements failed. Grade: ${verificationGrade}. Missing: ${missing}`,
+    );
+    this.name = "RestorabilityEnforcementError";
   }
 }
 
@@ -53,14 +90,29 @@ export interface ManifestVerificationResult {
   durationMs: number;
 }
 
+export interface ArtifactCheckDetail {
+  /** Key exists in R2 */
+  exists: boolean;
+  /** Byte size of the artifact (0 when not downloaded) */
+  byteSize: number;
+  /** Whether the content passed validation (schema/nodeCount) — only for manifest.json */
+  valid: boolean;
+}
+
 export interface RestorabilityResult {
   restorable: boolean;
   missingArtifacts: string[];
   nodeCount: number;
+  verificationGrade: VerificationGrade;
   artifacts: {
     manifestJson: boolean;
     manifestZip: boolean;
     rootIndex: boolean;
+  };
+  artifactDetails: {
+    manifestJson: ArtifactCheckDetail;
+    manifestZip: ArtifactCheckDetail;
+    rootIndex: ArtifactCheckDetail;
   };
 }
 
@@ -232,19 +284,24 @@ export async function runManifestVerification(
 }
 
 // ---------------------------------------------------------------------------
-// validateRestorableJob — utility (never throws)
+// validateRestorableJob — completion gate (never throws)
 // ---------------------------------------------------------------------------
 
 /**
- * Checks whether all three required R2 artifacts for full job restoration exist:
- *   1. jobs/{jobId}/_manifest.json  — portable node graph
- *   2. jobs/{jobId}/_manifest.zip   — full self-contained archive
- *   3. jobs/{jobId}/index.html      — root navigation index
+ * Checks whether all three required R2 artifacts for full job restoration exist
+ * and contain valid content:
  *
- * When manifest JSON is present its node count is verified (> 0).
- * All three checks run in parallel via Promise.all.
+ *   1. jobs/{jobId}/_manifest.json  — downloaded + parsed + nodeCount > 0
+ *   2. jobs/{jobId}/_manifest.zip   — verified to exist (size implicit in upload)
+ *   3. jobs/{jobId}/index.html      — downloaded + size > 0
  *
- * Never throws. Always returns a RestorabilityResult.
+ * Returns a RestorabilityResult with verificationGrade:
+ *   PASS         — all artifacts present + restorable = true
+ *   PARTIAL_PASS — some artifacts present, restorable = false (1–2 missing)
+ *   FAIL         — all artifacts missing or restoration impossible
+ *
+ * Never throws. The CALLER must throw RestorabilityEnforcementError
+ * when restorable = false and cloud is configured.
  */
 export async function validateRestorableJob(
   provider: CloudProvider,
@@ -255,7 +312,13 @@ export async function validateRestorableJob(
       restorable: false,
       missingArtifacts: ["cloud provider not configured — cannot verify R2 artifacts"],
       nodeCount: 0,
+      verificationGrade: "FAIL",
       artifacts: { manifestJson: false, manifestZip: false, rootIndex: false },
+      artifactDetails: {
+        manifestJson: { exists: false, byteSize: 0, valid: false },
+        manifestZip:  { exists: false, byteSize: 0, valid: false },
+        rootIndex:    { exists: false, byteSize: 0, valid: false },
+      },
     };
   }
 
@@ -265,57 +328,147 @@ export async function validateRestorableJob(
     rootIndex:    `jobs/${jobId}/index.html`,
   };
 
-  const [manifestJsonExists, manifestZipExists, rootIndexExists] =
+  // Run all three artifact checks in parallel.
+  //
+  // _manifest.json: download + parse + validate schema + nodeCount
+  // _manifest.zip:  verify existence only (downloading a large ZIP is prohibitive)
+  // index.html:     download + size > 0
+  const [manifestJsonDetail, manifestZipDetail, rootIndexDetail] =
     await Promise.all([
-      provider.verify(keys.manifestJson).catch(() => false),
-      provider.verify(keys.manifestZip).catch(() => false),
-      provider.verify(keys.rootIndex).catch(() => false),
+      checkManifestJson(provider, keys.manifestJson),
+      checkManifestZip(provider, keys.manifestZip),
+      checkRootIndex(provider, keys.rootIndex),
     ]);
 
   const missingArtifacts: string[] = [];
-  if (!manifestJsonExists) missingArtifacts.push("_manifest.json");
-  if (!manifestZipExists)  missingArtifacts.push("_manifest.zip");
-  if (!rootIndexExists)    missingArtifacts.push("index.html");
-
-  // Best-effort node count from the manifest JSON
-  let nodeCount = 0;
-  if (manifestJsonExists) {
-    try {
-      const buf = await provider.download(keys.manifestJson);
-      if (buf && buf.length > 0) {
-        const json = JSON.parse(buf.toString("utf8")) as PortableManifest;
-        nodeCount = Array.isArray(json.nodes) ? json.nodes.length : 0;
-      }
-    } catch {
-      // Non-fatal — node count stays 0
-    }
+  if (!manifestJsonDetail.exists || !manifestJsonDetail.valid) {
+    missingArtifacts.push("_manifest.json");
+  }
+  if (!manifestZipDetail.exists) {
+    missingArtifacts.push("_manifest.zip");
+  }
+  if (!rootIndexDetail.exists || rootIndexDetail.byteSize === 0) {
+    missingArtifacts.push("index.html");
   }
 
+  const nodeCount =
+    manifestJsonDetail.valid && manifestJsonDetail.exists
+      ? (manifestJsonDetail as { exists: boolean; byteSize: number; valid: boolean; nodeCount?: number }).nodeCount ?? 0
+      : 0;
+
   const restorable = missingArtifacts.length === 0 && nodeCount > 0;
+  const verificationGrade = computeGrade(missingArtifacts.length, restorable);
+
+  const artifacts = {
+    manifestJson: manifestJsonDetail.exists && manifestJsonDetail.valid,
+    manifestZip:  manifestZipDetail.exists,
+    rootIndex:    rootIndexDetail.exists && rootIndexDetail.byteSize > 0,
+  };
 
   logger.info(
     {
       jobId,
       restorable,
+      verificationGrade,
       missingArtifacts,
       nodeCount,
-      manifestJsonExists,
-      manifestZipExists,
-      rootIndexExists,
+      artifactDetails: {
+        manifestJson: manifestJsonDetail,
+        manifestZip:  manifestZipDetail,
+        rootIndex:    rootIndexDetail,
+      },
     },
     restorable
-      ? "MANIFEST_VERIFIER: job is fully restorable from R2"
-      : "MANIFEST_VERIFIER: job is NOT fully restorable — missing artifacts",
+      ? "MANIFEST_VERIFIER: job is fully restorable from R2 — grade: PASS"
+      : `MANIFEST_VERIFIER: job is NOT fully restorable — grade: ${verificationGrade}`,
   );
 
   return {
     restorable,
     missingArtifacts,
     nodeCount,
-    artifacts: {
-      manifestJson: manifestJsonExists,
-      manifestZip:  manifestZipExists,
-      rootIndex:    rootIndexExists,
+    verificationGrade,
+    artifacts,
+    artifactDetails: {
+      manifestJson: manifestJsonDetail,
+      manifestZip:  manifestZipDetail,
+      rootIndex:    rootIndexDetail,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Internal per-artifact check helpers
+// ---------------------------------------------------------------------------
+
+interface ManifestJsonDetail extends ArtifactCheckDetail {
+  nodeCount: number;
+}
+
+async function checkManifestJson(
+  provider: CloudProvider,
+  key: string,
+): Promise<ManifestJsonDetail> {
+  try {
+    const buf = await provider.download(key);
+    if (!buf || buf.length === 0) {
+      return { exists: false, byteSize: 0, valid: false, nodeCount: 0 };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(buf.toString("utf8"));
+    } catch {
+      return { exists: true, byteSize: buf.length, valid: false, nodeCount: 0 };
+    }
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("schemaVersion" in parsed) ||
+      !("id" in parsed) ||
+      !("nodes" in parsed) ||
+      !("seedUrl" in parsed)
+    ) {
+      return { exists: true, byteSize: buf.length, valid: false, nodeCount: 0 };
+    }
+    const manifest = parsed as PortableManifest;
+    const nodeCount = Array.isArray(manifest.nodes) ? manifest.nodes.length : 0;
+    return {
+      exists: true,
+      byteSize: buf.length,
+      valid: nodeCount > 0,
+      nodeCount,
+    };
+  } catch {
+    return { exists: false, byteSize: 0, valid: false, nodeCount: 0 };
+  }
+}
+
+async function checkManifestZip(
+  provider: CloudProvider,
+  key: string,
+): Promise<ArtifactCheckDetail> {
+  try {
+    // Use verify() only — downloading a large ZIP for a size check would be
+    // prohibitively expensive in production. A successful R2 upload guarantees
+    // non-zero size; existence is the meaningful gate here.
+    const exists = await provider.verify(key);
+    return { exists, byteSize: 0, valid: exists };
+  } catch {
+    return { exists: false, byteSize: 0, valid: false };
+  }
+}
+
+async function checkRootIndex(
+  provider: CloudProvider,
+  key: string,
+): Promise<ArtifactCheckDetail> {
+  try {
+    const buf = await provider.download(key);
+    if (!buf || buf.length === 0) {
+      return { exists: false, byteSize: 0, valid: false };
+    }
+    return { exists: true, byteSize: buf.length, valid: true };
+  } catch {
+    return { exists: false, byteSize: 0, valid: false };
+  }
 }
