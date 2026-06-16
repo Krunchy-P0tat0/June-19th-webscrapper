@@ -1,0 +1,1 @@
+- [R2 Restoration Proof](r2-restoration-proof.md) — how Phase 1.5.2 was proven; manifest reconstruction from raw R2 HTML+image keys when _manifest.json was absent.

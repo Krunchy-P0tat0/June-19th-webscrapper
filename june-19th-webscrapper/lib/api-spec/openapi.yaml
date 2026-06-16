@@ -1,0 +1,486 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: |
+    Article/Website Scraper API. Scrapes multi-page sites, packages content as
+    self-contained ZIP archives, and tracks job progress. Typical flow:
+    1. POST /scrape/links — discover article URLs from a site
+    2. POST /scrape/package — start a background scrape job with those URLs
+    3. GET  /scrape/status/{jobId} — poll until status is "done"
+    4. GET  /scrape/download/{jobId} — download the ZIP archive
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: scraper
+    description: Article scraping operations
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      description: Returns server health status. Use to verify the API is reachable before making other calls.
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /scrape/links:
+    post:
+      operationId: scrapeLinks
+      tags: [scraper]
+      summary: Discover article links from a website
+      description: |
+        Step 1 of the scrape workflow. Fetches the given URL and extracts all article/page
+        links. When crawlAllPages is true, automatically follows pagination links so you get
+        articles from every page, not just the first. Returns a list of links with titles,
+        descriptions, and publish dates where available.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScrapeLinksInput"
+      responses:
+        "200":
+          description: List of discovered article links
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScrapeLinksResult"
+        "400":
+          description: Bad request — missing or invalid URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Scraping error — site may be blocked or unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /scrape/package:
+    post:
+      operationId: scrapePackage
+      tags: [scraper]
+      summary: Start a scrape job and package articles into a ZIP
+      description: |
+        Step 2 of the scrape workflow. Takes the article links from scrapeLinks and starts
+        a background job that scrapes each article, renders it as clean HTML, downloads
+        images (if includeImages is true), and bundles everything into a ZIP archive.
+        Returns a jobId immediately — use getJobStatus to poll for completion.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScrapePackageInput"
+      responses:
+        "200":
+          description: Job started — use the returned jobId to check status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScrapeJob"
+        "400":
+          description: Bad request — articles array is missing or empty
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /scrape/status/{jobId}:
+    get:
+      operationId: getJobStatus
+      tags: [scraper]
+      summary: Check scrape job status and progress
+      description: |
+        Step 3 of the scrape workflow. Poll this until status is "done" or "error".
+        Returns progress (completed/total), the article currently being processed,
+        and a downloadUrl once the job finishes. Poll every 2–3 seconds.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The job ID returned by scrapePackage
+      responses:
+        "200":
+          description: Current job status and progress
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScrapeJob"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /scrape/jobs/{jobId}/restore:
+    get:
+      operationId: checkJobRestorability
+      tags: [scraper]
+      summary: Check R2 restorability for a job
+      description: |
+        Queries cloud storage to determine whether all three required artifacts
+        (_manifest.json, _manifest.zip, index.html) are present and the manifest
+        JSON is non-empty. Returns a restorability summary without modifying anything.
+        Works regardless of job status. Returns immediately when cloud is not configured.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The job ID to check
+      responses:
+        "200":
+          description: Restorability check result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestorabilityStatus"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    post:
+      operationId: restoreJobArtifacts
+      tags: [scraper]
+      summary: Restore missing R2 artifacts for a job
+      description: |
+        Attempts to restore any missing R2 artifacts for a completed job.
+        For each missing artifact it tries:
+          - _manifest.json: rendered from the stored manifest and re-uploaded
+          - _manifest.zip: uploaded from the local ZIP file (if it still exists)
+          - index.html: rendered from the manifest and re-uploaded
+        Returns what was attempted, what succeeded, and what failed.
+        Requires cloud storage to be configured; returns 503 otherwise.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The job ID to restore
+      responses:
+        "200":
+          description: Restore operation result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestoreResult"
+        "404":
+          description: Job not found or manifest unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Cloud storage not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /scrape/jobs:
+    get:
+      operationId: listJobs
+      tags: [scraper]
+      summary: List recent scrape jobs
+      description: Returns the most recent scrape jobs, newest first. Useful for showing history or resuming a previous job.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+          description: Maximum number of jobs to return (default 20)
+      responses:
+        "200":
+          description: List of jobs with status and metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobList"
+
+  /scrape/download/{jobId}:
+    get:
+      operationId: downloadJob
+      tags: [scraper]
+      summary: Download the ZIP archive for a completed job
+      description: |
+        Step 4 of the scrape workflow. Only works when job status is "done".
+        Returns a ZIP file containing all scraped articles as clean HTML, images, and an index.
+        Share this URL with the user so they can download it directly.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The job ID of a completed job
+      responses:
+        "200":
+          description: ZIP file download
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Job not found or not yet complete
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+          description: '"ok" when the server is healthy'
+      required:
+        - status
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Human-readable error description
+      required:
+        - error
+
+    RestorabilityStatus:
+      type: object
+      required: [jobId, restorable, cloudConfigured, artifacts, missingArtifacts, nodeCount]
+      properties:
+        jobId:
+          type: string
+          description: The job ID that was checked
+        restorable:
+          type: boolean
+          description: True when all 3 required artifacts are present and node count > 0
+        cloudConfigured:
+          type: boolean
+          description: Whether cloud storage (R2) is configured in this environment
+        artifacts:
+          type: object
+          required: [manifestJson, manifestZip, rootIndex]
+          properties:
+            manifestJson:
+              type: boolean
+              description: Whether jobs/{jobId}/_manifest.json exists in R2
+            manifestZip:
+              type: boolean
+              description: Whether jobs/{jobId}/_manifest.zip exists in R2
+            rootIndex:
+              type: boolean
+              description: Whether jobs/{jobId}/index.html exists in R2
+        missingArtifacts:
+          type: array
+          items:
+            type: string
+          description: Names of any missing required artifacts
+        nodeCount:
+          type: integer
+          description: Node count verified from _manifest.json (0 when not present or unreadable)
+
+    RestoreResult:
+      type: object
+      required: [jobId, attempted, restored, failed, restorable, artifacts]
+      properties:
+        jobId:
+          type: string
+          description: The job ID that was restored
+        attempted:
+          type: array
+          items:
+            type: string
+          description: Artifact names where restoration was attempted
+        restored:
+          type: array
+          items:
+            type: string
+          description: Artifact names successfully restored
+        failed:
+          type: array
+          items:
+            type: string
+          description: Artifact names that could not be restored
+        restorable:
+          type: boolean
+          description: True when all required artifacts are now present
+        artifacts:
+          type: object
+          required: [manifestJson, manifestZip, rootIndex]
+          properties:
+            manifestJson:
+              type: boolean
+            manifestZip:
+              type: boolean
+            rootIndex:
+              type: boolean
+        errors:
+          type: object
+          description: Per-artifact error message for each failed restore attempt
+          additionalProperties:
+            type: string
+
+    ScrapeLinksInput:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          description: The page URL to scan for article links (e.g. a blog index page)
+        crawlAllPages:
+          type: boolean
+          default: true
+          description: When true, follow pagination links and collect articles from every page, not just the first
+
+    ArticleLink:
+      type: object
+      required: [url, title]
+      properties:
+        url:
+          type: string
+          description: Full URL of the article
+        title:
+          type: string
+          description: Article title
+        description:
+          type: ["string", "null"]
+          description: Short article description or excerpt
+        imageUrl:
+          type: ["string", "null"]
+          description: Thumbnail image URL for the article
+        pageNumber:
+          type: ["integer", "null"]
+          description: Which paginated page this article was found on (1-indexed)
+        pageLabel:
+          type: ["string", "null"]
+          description: Human-readable page label e.g. "Page 1"
+        publishedAt:
+          type: ["string", "null"]
+          description: ISO 8601 publish date e.g. "2024-03-15T10:30:00"
+
+    ScrapeLinksResult:
+      type: object
+      required: [links, sourceUrl]
+      properties:
+        sourceUrl:
+          type: string
+          description: The URL that was scanned
+        links:
+          type: array
+          description: All article links discovered across all pages
+          items:
+            $ref: "#/components/schemas/ArticleLink"
+        totalPages:
+          type: ["integer", "null"]
+          description: Total number of paginated pages that were crawled
+
+    ScrapePackageInput:
+      type: object
+      required: [articles]
+      properties:
+        articles:
+          type: array
+          description: The article links to scrape (use the array from scrapeLinks)
+          items:
+            $ref: "#/components/schemas/ArticleLink"
+        includeImages:
+          type: boolean
+          default: true
+          description: When true, download and embed images into the ZIP archive
+
+    JobSummary:
+      type: object
+      required: [jobId, status, total, completed, seedUrl, createdAt]
+      properties:
+        jobId:
+          type: string
+          description: Unique job identifier
+        status:
+          type: string
+          enum: [pending, running, done, error]
+          description: Current job state — poll until "done" or "error"
+        total:
+          type: integer
+          description: Total number of articles to scrape
+        completed:
+          type: integer
+          description: Number of articles successfully scraped so far
+        seedUrl:
+          type: string
+          description: The original URL this job was started from
+        downloadUrl:
+          type: ["string", "null"]
+          description: URL to download the ZIP archive — only set when status is "done"
+        errorMessage:
+          type: ["string", "null"]
+          description: Error details if status is "error"
+        createdAt:
+          type: string
+          description: ISO 8601 timestamp when the job was created
+        completedAt:
+          type: ["string", "null"]
+          description: ISO 8601 timestamp when the job finished
+
+    JobList:
+      type: object
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: "#/components/schemas/JobSummary"
+
+    ScrapeJob:
+      type: object
+      required: [jobId, status, total, completed]
+      properties:
+        jobId:
+          type: string
+          description: Unique job identifier — save this to poll status
+        status:
+          type: string
+          enum: [pending, running, done, error]
+          description: Current job state
+        total:
+          type: integer
+          description: Total articles queued
+        completed:
+          type: integer
+          description: Articles finished so far
+        errorMessage:
+          type: ["string", "null"]
+          description: Error details if status is "error"
+        downloadUrl:
+          type: ["string", "null"]
+          description: Direct download URL for the ZIP — only present when status is "done"
+        currentArticle:
+          type: ["string", "null"]
+          description: Title of the article currently being processed

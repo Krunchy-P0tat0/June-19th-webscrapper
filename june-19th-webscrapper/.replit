@@ -1,0 +1,49 @@
+modules = ["nodejs-24", "python-3.11", "postgresql-16"]
+
+[deployment]
+router = "application"
+deploymentTarget = "autoscale"
+
+[deployment.postBuild]
+args = ["pnpm", "store", "prune"]
+env = { "CI" = "true" }
+
+[workflows]
+runButton = "Project"
+
+[agent]
+stack = "PNPM_WORKSPACE"
+expertMode = true
+
+[postMerge]
+path = "scripts/post-merge.sh"
+timeoutMs = 20000
+
+[[ports]]
+localPort = 3000
+externalPort = 3002
+
+[[ports]]
+localPort = 8080
+externalPort = 8080
+
+[[ports]]
+localPort = 8081
+externalPort = 80
+
+[[ports]]
+localPort = 24301
+externalPort = 3000
+
+[userenv]
+
+[userenv.shared]
+R2_ACCOUNT_ID = "69ba6c6060b1f150465b2f7f71fb9b25"
+R2_ENDPOINT = "https://69ba6c6060b1f150465b2f7f71fb9b25.r2.cloudflarestorage.com"
+R2_EU_ENDPOINT = "https://69ba6c6060b1f150465b2f7f71fb9b25.eu.r2.cloudflarestorage.com"
+R2_PUBLIC_BASE_URL = "https://pub-8710859f71744960aa5d89e60cf0eb31.r2.dev"
+R2_BUCKET_NAME = "assets-stencil"
+CLOUD_PROVIDER = "r2"
+
+[nix]
+channel = "stable-25_05"
