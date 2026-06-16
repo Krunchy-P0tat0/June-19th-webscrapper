@@ -30,6 +30,7 @@ import type {
   HealthStatus,
   JobList,
   ListJobsParams,
+  RecoveryReport,
   RestorabilityStatus,
   RestoreResult,
   ScrapeJob,
@@ -605,6 +606,83 @@ export function useListJobs<TData = Awaited<ReturnType<typeof listJobs>>, TError
 
 
 
+
+export const getRecoverFailedPagesUrl = (jobId: string,) => {
+
+
+
+
+  return `/api/scrape/recover/${jobId}`
+}
+
+/**
+ * Loads the manifest from R2 for a completed job, identifies all nodes with
+status "error", and re-fetches each failed URL using a streaming 50 MB limit
+(bypasses the standard 10 MB axios cap that causes oversized pages like
+/ccl-corporate/ to fail). Recovered HTML artifacts are uploaded back to R2
+at each node's existing cloudPath, and the manifest JSON is updated and
+re-uploaded. Returns a full RecoveryReport with before/after coverage stats.
+
+ * @summary Phase 1.5.3 — targeted recovery crawl for failed pages
+ */
+export const recoverFailedPages = async (jobId: string, options?: RequestInit): Promise<RecoveryReport> => {
+
+  return customFetch<RecoveryReport>(getRecoverFailedPagesUrl(jobId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getRecoverFailedPagesMutationOptions = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof recoverFailedPages>>, TError,{jobId: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof recoverFailedPages>>, TError,{jobId: string}, TContext> => {
+
+const mutationKey = ['recoverFailedPages'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof recoverFailedPages>>, {jobId: string}> = (props) => {
+          const {jobId} = props ?? {};
+
+          return  recoverFailedPages(jobId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RecoverFailedPagesMutationResult = NonNullable<Awaited<ReturnType<typeof recoverFailedPages>>>
+
+    export type RecoverFailedPagesMutationError = ErrorType<ErrorResponse>
+
+    /**
+ * @summary Phase 1.5.3 — targeted recovery crawl for failed pages
+ */
+export const useRecoverFailedPages = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof recoverFailedPages>>, TError,{jobId: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof recoverFailedPages>>,
+        TError,
+        {jobId: string},
+        TContext
+      > => {
+      return useMutation(getRecoverFailedPagesMutationOptions(options));
+    }
 
 export const getDownloadJobUrl = (jobId: string,) => {
 

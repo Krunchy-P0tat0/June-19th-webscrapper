@@ -191,6 +191,50 @@ export const ListJobsResponse = zod.object({
 
 
 /**
+ * Loads the manifest from R2 for a completed job, identifies all nodes with
+status "error", and re-fetches each failed URL using a streaming 50 MB limit
+(bypasses the standard 10 MB axios cap that causes oversized pages like
+/ccl-corporate/ to fail). Recovered HTML artifacts are uploaded back to R2
+at each node's existing cloudPath, and the manifest JSON is updated and
+re-uploaded. Returns a full RecoveryReport with before/after coverage stats.
+
+ * @summary Phase 1.5.3 — targeted recovery crawl for failed pages
+ */
+export const RecoverFailedPagesParams = zod.object({
+  "jobId": zod.coerce.string().describe('The job ID to run recovery on')
+})
+
+export const RecoverFailedPagesResponse = zod.object({
+  "jobId": zod.string().describe('Job ID the recovery was run against'),
+  "startedAt": zod.string().describe('ISO 8601 timestamp when recovery started'),
+  "completedAt": zod.string().describe('ISO 8601 timestamp when recovery completed'),
+  "durationMs": zod.number().describe('Total recovery duration in milliseconds'),
+  "failedNodeCount": zod.number().describe('Number of nodes that were in \"error\" state before recovery'),
+  "recoveredCount": zod.number().describe('Number of nodes successfully recovered'),
+  "stillFailedCount": zod.number().describe('Number of nodes that could not be recovered'),
+  "recovered": zod.array(zod.object({
+  "nodeId": zod.string(),
+  "url": zod.string(),
+  "cloudPath": zod.string(),
+  "bytesFetched": zod.number(),
+  "bytesUploaded": zod.number(),
+  "fetchDurationMs": zod.number(),
+  "uploadDurationMs": zod.number()
+})),
+  "failed": zod.array(zod.object({
+  "nodeId": zod.string(),
+  "url": zod.string(),
+  "error": zod.string(),
+  "phase": zod.enum(['fetch', 'extract', 'upload'])
+})),
+  "manifestUpdated": zod.boolean().describe('Whether the manifest JSON was re-uploaded to R2 after recovery'),
+  "coverageBefore": zod.number().describe('Percentage of non-error nodes before recovery (0-100)'),
+  "coverageAfter": zod.number().describe('Percentage of non-error nodes after recovery (0-100)'),
+  "totalNodes": zod.number().describe('Total number of content nodes in the manifest')
+})
+
+
+/**
  * Step 4 of the scrape workflow. Only works when job status is "done".
 Returns a ZIP file containing all scraped articles as clean HTML, images, and an index.
 Share this URL with the user so they can download it directly.

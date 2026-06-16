@@ -471,6 +471,15 @@ export async function uploadPreZip(
     await uploadAsset(`jobs/${jobId}/_manifest.json`, Buffer.from(manifestJson, "utf8"));
   } catch (manifestErr) {
     logger.warn({ jobId, manifestErr }, "CLOUD: pre-ZIP manifest JSON render failed (non-fatal)");
+    // renderManifestJson threw before uploadAsset could add this to failedUploads —
+    // add it manually so valid=false is set and the caller knows the manifest is missing.
+    failedUploads.push({
+      cloudPath: `jobs/${jobId}/_manifest.json`,
+      localPath: "(rendered)",
+      error: manifestErr instanceof Error ? manifestErr.message : String(manifestErr),
+      attempts: 1,
+      permanent: true,
+    });
   }
 
   const completedAt      = new Date().toISOString();

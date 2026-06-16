@@ -71,6 +71,59 @@ export interface RestoreResult {
   errors?: RestoreResultErrors;
 }
 
+export interface RecoveredNode {
+  nodeId: string;
+  url: string;
+  cloudPath: string;
+  bytesFetched: number;
+  bytesUploaded: number;
+  fetchDurationMs: number;
+  uploadDurationMs: number;
+}
+
+export type FailedRecoveryPhase = typeof FailedRecoveryPhase[keyof typeof FailedRecoveryPhase];
+
+
+export const FailedRecoveryPhase = {
+  fetch: 'fetch',
+  extract: 'extract',
+  upload: 'upload',
+} as const;
+
+export interface FailedRecovery {
+  nodeId: string;
+  url: string;
+  error: string;
+  phase: FailedRecoveryPhase;
+}
+
+export interface RecoveryReport {
+  /** Job ID the recovery was run against */
+  jobId: string;
+  /** ISO 8601 timestamp when recovery started */
+  startedAt: string;
+  /** ISO 8601 timestamp when recovery completed */
+  completedAt: string;
+  /** Total recovery duration in milliseconds */
+  durationMs: number;
+  /** Number of nodes that were in "error" state before recovery */
+  failedNodeCount: number;
+  /** Number of nodes successfully recovered */
+  recoveredCount: number;
+  /** Number of nodes that could not be recovered */
+  stillFailedCount: number;
+  recovered: RecoveredNode[];
+  failed: FailedRecovery[];
+  /** Whether the manifest JSON was re-uploaded to R2 after recovery */
+  manifestUpdated: boolean;
+  /** Percentage of non-error nodes before recovery (0-100) */
+  coverageBefore: number;
+  /** Percentage of non-error nodes after recovery (0-100) */
+  coverageAfter: number;
+  /** Total number of content nodes in the manifest */
+  totalNodes: number;
+}
+
 export interface ScrapeLinksInput {
   /** The page URL to scan for article links (e.g. a blog index page) */
   url: string;

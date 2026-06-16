@@ -221,6 +221,51 @@ paths:
               schema:
                 $ref: "#/components/schemas/JobList"
 
+  /scrape/recover/{jobId}:
+    post:
+      operationId: recoverFailedPages
+      tags: [scraper]
+      summary: Phase 1.5.3 — targeted recovery crawl for failed pages
+      description: |
+        Loads the manifest from R2 for a completed job, identifies all nodes with
+        status "error", and re-fetches each failed URL using a streaming 50 MB limit
+        (bypasses the standard 10 MB axios cap that causes oversized pages like
+        /ccl-corporate/ to fail). Recovered HTML artifacts are uploaded back to R2
+        at each node's existing cloudPath, and the manifest JSON is updated and
+        re-uploaded. Returns a full RecoveryReport with before/after coverage stats.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The job ID to run recovery on
+      responses:
+        "200":
+          description: Recovery complete — returns report with coverage stats and per-node results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryReport"
+        "400":
+          description: Invalid jobId format
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Recovery failed — manifest not found or unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Cloud provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /scrape/download/{jobId}:
     get:
       operationId: downloadJob
@@ -347,6 +392,85 @@ components:
           description: Per-artifact error message for each failed restore attempt
           additionalProperties:
             type: string
+
+    RecoveredNode:
+      type: object
+      required: [nodeId, url, cloudPath, bytesFetched, bytesUploaded, fetchDurationMs, uploadDurationMs]
+      properties:
+        nodeId:
+          type: string
+        url:
+          type: string
+        cloudPath:
+          type: string
+        bytesFetched:
+          type: integer
+        bytesUploaded:
+          type: integer
+        fetchDurationMs:
+          type: integer
+        uploadDurationMs:
+          type: integer
+
+    FailedRecovery:
+      type: object
+      required: [nodeId, url, error, phase]
+      properties:
+        nodeId:
+          type: string
+        url:
+          type: string
+        error:
+          type: string
+        phase:
+          type: string
+          enum: [fetch, extract, upload]
+
+    RecoveryReport:
+      type: object
+      required: [jobId, startedAt, completedAt, durationMs, failedNodeCount, recoveredCount, stillFailedCount, recovered, failed, manifestUpdated, coverageBefore, coverageAfter, totalNodes]
+      properties:
+        jobId:
+          type: string
+          description: Job ID the recovery was run against
+        startedAt:
+          type: string
+          description: ISO 8601 timestamp when recovery started
+        completedAt:
+          type: string
+          description: ISO 8601 timestamp when recovery completed
+        durationMs:
+          type: integer
+          description: Total recovery duration in milliseconds
+        failedNodeCount:
+          type: integer
+          description: Number of nodes that were in "error" state before recovery
+        recoveredCount:
+          type: integer
+          description: Number of nodes successfully recovered
+        stillFailedCount:
+          type: integer
+          description: Number of nodes that could not be recovered
+        recovered:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecoveredNode"
+        failed:
+          type: array
+          items:
+            $ref: "#/components/schemas/FailedRecovery"
+        manifestUpdated:
+          type: boolean
+          description: Whether the manifest JSON was re-uploaded to R2 after recovery
+        coverageBefore:
+          type: integer
+          description: Percentage of non-error nodes before recovery (0-100)
+        coverageAfter:
+          type: integer
+          description: Percentage of non-error nodes after recovery (0-100)
+        totalNodes:
+          type: integer
+          description: Total number of content nodes in the manifest
 
     ScrapeLinksInput:
       type: object

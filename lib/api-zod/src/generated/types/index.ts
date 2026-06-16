@@ -14,11 +14,15 @@ self-contained ZIP archives, and tracks job progress. Typical flow:
 
 export * from './articleLink';
 export * from './errorResponse';
+export * from './failedRecovery';
+export * from './failedRecoveryPhase';
 export * from './healthStatus';
 export * from './jobList';
 export * from './jobSummary';
 export * from './jobSummaryStatus';
 export * from './listJobsParams';
+export * from './recoveredNode';
+export * from './recoveryReport';
 export * from './restorabilityStatus';
 export * from './restorabilityStatusArtifacts';
 export * from './restoreResult';

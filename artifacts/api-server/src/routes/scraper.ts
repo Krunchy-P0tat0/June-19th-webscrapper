@@ -32,6 +32,7 @@ import {
   readRestorationReport,
   restorationReportExists,
 } from "../lib/job-restorer";
+import { recoverFailedPages } from "../lib/recovery-engine";
 
 const router: IRouter = Router();
 
@@ -804,6 +805,52 @@ router.get("/scrape/restore/:jobId/report", async (req, res): Promise<void> => {
   }
 
   res.json(report);
+});
+
+// ---------------------------------------------------------------------------
+// POST /scrape/recover/:jobId — Phase 1.5.3 targeted recovery crawl
+//
+// Loads the manifest from R2, identifies all nodes with status === "error",
+// re-fetches each failed URL with a raised 50 MB stream limit (bypassing the
+// standard 10 MB axios cap), and uploads the recovered HTML artifacts back to
+// R2 at the node's existing cloudPath.  Returns a full RecoveryReport.
+// ---------------------------------------------------------------------------
+
+router.post("/scrape/recover/:jobId", async (req, res): Promise<void> => {
+  const jobId =
+    typeof req.params.jobId === "string"
+      ? req.params.jobId.trim()
+      : String(req.params.jobId).trim();
+
+  if (!jobId || !/^[0-9a-f-]{8,}$/i.test(jobId)) {
+    res.status(400).json({ error: "Invalid jobId format" });
+    return;
+  }
+
+  const provider = getDefaultCloudProvider();
+  if (!provider.isConfigured()) {
+    res.status(503).json({
+      error:
+        "Cloud provider not configured — R2 credentials required for targeted recovery. " +
+        "Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_BASE_URL.",
+    });
+    return;
+  }
+
+  req.log.info(
+    { jobId, provider: provider.providerName },
+    "RECOVERY: Phase 1.5.3 targeted recovery crawl requested via API"
+  );
+
+  try {
+    const report = await recoverFailedPages(jobId, provider);
+    res.json(report);
+  } catch (err) {
+    req.log.error({ err, jobId }, "RECOVERY: recovery engine threw unexpected error");
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Recovery failed",
+    });
+  }
 });
 
 export default router;

@@ -708,8 +708,8 @@ async function fetchPageContent(pageUrl: string): Promise<PageContentResult> {
         headers: BROWSER_HEADERS,
         timeout: 30000,           // raised from 15 s → 30 s
         maxRedirects: 10,         // raised from 5 → 10 (some sites chain redirects)
-        maxContentLength: 10 * 1024 * 1024,  // 10 MB cap (19 MB+ pages are gracefully failed)
-        maxBodyLength: 10 * 1024 * 1024,
+        maxContentLength: 50 * 1024 * 1024,  // 50 MB cap — raised from 10 MB to handle large section pages (e.g. /ccl-corporate/ is ~19 MB)
+        maxBodyLength: 50 * 1024 * 1024,
       });
       rawHtml = typeof response.data === "string"
         ? response.data

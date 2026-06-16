@@ -29,6 +29,7 @@ import {
   ManifestVerificationError,
   RestorabilityEnforcementError,
 } from "./manifest-verifier";
+import { renderManifestJson } from "./manifest-export";
 
 // ---------------------------------------------------------------------------
 // Identity
@@ -397,6 +398,49 @@ async function processJobRecord(record: ScrapeJobRecord): Promise<void> {
         "WORKER: Stage 10 manifest_verification skipped (no cloud provider)"
       );
     } else {
+      // ── Emergency manifest re-upload guard ──────────────────────────────
+      // If Stage 7 (cloud_upload) completed but failed to upload _manifest.json
+      // (e.g. renderManifestJson threw, transient R2 error, or pipeline resumed
+      // from a prior run and skipped Stage 7), attempt an idempotent re-upload
+      // from the local checkpoint BEFORE Stage 10 verification runs.
+      // This prevents ManifestVerificationError on otherwise healthy jobs.
+      {
+        const manifestR2Key = `jobs/${record.jobId}/_manifest.json`;
+        const alreadyInR2 = await cloudProvider.verify(manifestR2Key).catch(() => false);
+        if (!alreadyInR2) {
+          logger.warn(
+            { jobId: record.jobId, r2Key: manifestR2Key },
+            "WORKER: _manifest.json absent from R2 before Stage 10 — attempting emergency re-upload"
+          );
+          const emergencyManifest = await loadManifest(record.jobId).catch(() => null);
+          if (emergencyManifest) {
+            try {
+              const emergencyJson = renderManifestJson(emergencyManifest);
+              await cloudProvider.upload({
+                key: manifestR2Key,
+                data: Buffer.from(emergencyJson, "utf8"),
+                contentType: "application/json",
+                checkDuplicate: false,
+              });
+              logger.info(
+                { jobId: record.jobId },
+                "WORKER: emergency manifest re-upload succeeded — Stage 10 can proceed"
+              );
+            } catch (emergencyErr) {
+              logger.warn(
+                { jobId: record.jobId, err: emergencyErr },
+                "WORKER: emergency manifest re-upload failed — Stage 10 will likely fail"
+              );
+            }
+          } else {
+            logger.warn(
+              { jobId: record.jobId },
+              "WORKER: no local manifest checkpoint for emergency re-upload — Stage 10 will likely fail"
+            );
+          }
+        }
+      }
+
       await orchestrator.beginStage("manifest_verification");
       try {
         const mvResult = await runManifestVerification(cloudProvider, record.jobId);

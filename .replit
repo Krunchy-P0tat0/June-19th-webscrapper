@@ -1,4 +1,4 @@
-modules = ["nodejs-24"]
+modules = ["nodejs-24", "postgresql-16"]
 
 [deployment]
 router = "application"
@@ -47,3 +47,6 @@ R2_ENDPOINT = "https://69ba6c6060b1f150465b2f7f71fb9b25.r2.cloudflarestorage.com
 R2_EU_ENDPOINT = "https://69ba6c6060b1f150465b2f7f71fb9b25.eu.r2.cloudflarestorage.com"
 R2_PUBLIC_BASE_URL = "https://pub-8710859f71744960aa5d89e60cf0eb31.r2.dev"
 CLOUD_PROVIDER = "r2"
+
+[nix]
+channel = "stable-25_05"
